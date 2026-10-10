@@ -11,7 +11,7 @@ jobs:
         runs-on: ubuntu-latest
 
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v7
             - run: apt update
             - run: apt upgrade -y
             - run: env DEBIAN_FRONTEND=noninteractive apt install --yes --no-install-recommends bash git sudo ca-certificates make
@@ -22,7 +22,7 @@ jobs:
     ubuntu22-gojq:
         runs-on: ubuntu-22.04
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v7
             - run: ./wshandler install_test_deps
             - run: sudo ./wshandler -y gojq --policy apt install /usr/bin/
             - run: make test YAML_TOOL=gojq
@@ -30,14 +30,14 @@ jobs:
     ubuntu22-yq:
         runs-on: ubuntu-22.04
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v7
             - run: ./wshandler install_test_deps
             - run: make test YAML_TOOL=yq
 
     ubuntu22-apt-gojq:
         runs-on: ubuntu-22.04
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v7
             - run: ./wshandler install_test_deps
             - run: sudo ./wshandler -y gojq --policy apt install /usr/bin/
             - run: make test YAML_TOOL=gojq
@@ -47,7 +47,7 @@ jobs:
     ubuntu22-download-yq:
         runs-on: ubuntu-22.04
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v7
             - run: ./wshandler install_test_deps
             - run: sudo ./wshandler -y yq --policy download install /usr/bin/
             - run: make test YAML_TOOL=yq
@@ -57,7 +57,7 @@ jobs:
     ubuntu22-snap-yq:
         runs-on: ubuntu-22.04
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v7
             - run: ./wshandler install_test_deps
             - run: sudo ./wshandler -y yq --policy snap install /usr/bin/
             - run: make test YAML_TOOL=yq
@@ -67,7 +67,7 @@ jobs:
     ubuntu24-gojq:
         runs-on: ubuntu-24.04
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v7
             - run: ./wshandler install_test_deps
             - run: sudo ./wshandler -y gojq --policy apt install /usr/bin/
             - run: make test YAML_TOOL=gojq
@@ -75,7 +75,7 @@ jobs:
     ubuntu24-yq:
         runs-on: ubuntu-24.04
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v7
             - run: ./wshandler install_test_deps
             - run: sudo ./wshandler -y yq --policy download install /usr/bin/
             - run: make test YAML_TOOL=yq
@@ -83,7 +83,7 @@ jobs:
     ubuntu26-gojq:
         runs-on: ubuntu-26.04
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v7
             - run: ./wshandler install_test_deps
             - run: sudo ./wshandler -y gojq --policy apt install /usr/bin/
             - run: make test YAML_TOOL=gojq
@@ -91,7 +91,7 @@ jobs:
     ubuntu26-yq:
         runs-on: ubuntu-26.04
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v7
             - run: ./wshandler install_test_deps
             - run: sudo ./wshandler -y yq --policy download install /usr/bin/
             - run: make test YAML_TOOL=yq
@@ -99,7 +99,7 @@ jobs:
     appimage:
         runs-on: ubuntu-latest
         steps:
-            - uses: actions/checkout@v4
+            - uses: actions/checkout@v7
             - run: make appimage_deps
             - run: make appimage ARCH=x86_64 YQ_ARCH=amd64 WSHANDLER_VERSION=1.1.1
             - run: make appimage ARCH=aarch64 YQ_ARCH=arm64
