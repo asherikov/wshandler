@@ -170,9 +170,37 @@ help()
 }
 
 
-git_update_root()
+git_policy_setup()
 {
-    pushd "${WSH_WORKSPACE_ROOT}" > /dev/null
+    local -a POLICIES
+    IFS=',' read -ra POLICIES <<< "${WSH_COMMAND_POLICY}"
+
+    GIT=(env)
+    PULL_ARGS=()
+    CLONE_ARGS=()
+    UNMODIFIED=NO
+    ORIGIN=NO
+    SUBMODULES=YES
+    for POLICY in "${POLICIES[@]}"
+    do
+        case ${POLICY} in
+            # --no-tags -- we need tags
+            # --single-branch -- implied by --depth
+            shallow)      CLONE_ARGS+=(--depth 1 --shallow-submodules);;
+            unmodified)   UNMODIFIED=YES;;
+            nosubmodules) SUBMODULES=NO;;
+            nolfs)        GIT+=("GIT_LFS_SKIP_SMUDGE=1");;
+            rebase)       PULL_ARGS+=(--rebase);;
+            origin)       ORIGIN=YES;;
+        esac
+    done
+    GIT+=(git)
+}
+
+
+git_update_root()
+(
+    cd "${WSH_WORKSPACE_ROOT}"
     if [ -n "$(git remote show)" ]
     then
         wsh_echo "Processing workspace root ${WSH_WORKSPACE_ROOT}"
@@ -194,24 +222,13 @@ git_update_root()
             # if we are on a branch make sure that it is updated
             if [ -n "$(git branch --show-current)" ]
             then
-                IFS=',' read -ra POLICIES <<< "${WSH_COMMAND_POLICY}"
-
-                PULL_ENV=(env)
-                PULL_ARGS=()
-                for POLICY in "${POLICIES[@]}";
-                do
-                    case ${POLICY} in
-                        rebase) PULL_ARGS+=(--rebase);;
-                        nolfs)  PULL_ENV+=("GIT_LFS_SKIP_SMUDGE=1");;
-                    esac
-                done
+                git_policy_setup
                 # do not fail, e.g., the branch might be deleted from git remote
-                "${PULL_ENV[@]}" git pull "${PULL_ARGS[@]}" || true
+                "${GIT[@]}" pull "${PULL_ARGS[@]}" || true
             fi
         fi
     fi
-    popd > /dev/null
-}
+)
 
 git_features()
 {
@@ -307,18 +324,7 @@ git_clone()
     VERSION=$3
     DIR=$4
 
-    GIT=(env)
-    for POLICY in "${POLICIES[@]}";
-    do
-        case ${POLICY} in
-            # --no-tags -- we need tags
-            # --single-branch -- implied by --depth
-            shallow)      CLONE_ARGS+=(--depth 1 --shallow-submodules);;
-            nolfs)        GIT+=("GIT_LFS_SKIP_SMUDGE=1");;
-            nosubmodules) SUBMODULES=NO;;
-        esac
-    done
-    GIT+=("git")
+    git_policy_setup
 
     if [ "${SUBMODULES}" != "NO" ]
     then
@@ -427,13 +433,13 @@ dir_git_status()
 
 
 dir_git()
-{
+(
     wsh_echo "Performing '$1' on '$2'"
     NAME="$2"
     REPO_DIR="${WSH_WORKSPACE_ROOT}$2"
     dir_git_assert "${REPO_DIR}"
 
-    pushd "${REPO_DIR}" > /dev/null
+    cd "${REPO_DIR}"
     case $1 in
         unshallow)
             if git fetch --unshallow
@@ -448,12 +454,11 @@ dir_git()
             ;;
         prune)  git remote | xargs --no-run-if-empty -I {} git remote prune {};;
     esac
-    popd > /dev/null
-}
+)
 
 
 dir_git_update()
-{
+(
     NAME=$1
     REPO_DIR="${WSH_WORKSPACE_ROOT}$1"
     REPO_URL="$2"
@@ -470,22 +475,8 @@ dir_git_update()
 
     wsh_echo "updating '$1'."
 
-    pushd "${REPO_DIR}" > /dev/null
-    IFS=',' read -ra POLICIES <<< "${WSH_COMMAND_POLICY}"
-
-    GIT=(env)
-    PULL_ARGS=()
-    for POLICY in "${POLICIES[@]}";
-    do
-        case ${POLICY} in
-            unmodified)   UNMODIFIED=YES;;
-            nosubmodules) SUBMODULES=NO;;
-            nolfs)        GIT+=("GIT_LFS_SKIP_SMUDGE=1");;
-            rebase)       PULL_ARGS+=(--rebase);;
-            origin)       ORIGIN=YES;;
-        esac
-    done
-    GIT+=("git")
+    cd "${REPO_DIR}"
+    git_policy_setup
 
     SPARSE=NO
     if [[ " ${WSH_GIT_FEATURES} " == *" sparse "* ]]
@@ -535,7 +526,6 @@ dir_git_update()
                 if [ "${REPO_VERSION_HASH}" != "${GIT_ACTUAL_HASH}" ] || dir_git_uncommitted;
                 then
                     wsh_echo "Skipping modified '${REPO_DIR}'."
-                    popd > /dev/null
                     return;
                 fi
                 UNMODIFIED_CLEAN=YES
@@ -564,8 +554,7 @@ dir_git_update()
             fi
         fi
     fi
-    popd > /dev/null
-}
+)
 
 dir_git_is_target_version()
 {
@@ -638,7 +627,7 @@ dir_git_clean()
 
 
 dir_git_push()
-{
+(
     NAME="$1"
     REPO_DIR="${WSH_WORKSPACE_ROOT}$1"
     REPO_URL="$2"
@@ -646,7 +635,7 @@ dir_git_push()
 
     dir_git_assert "${REPO_DIR}"
 
-    pushd "${REPO_DIR}" > /dev/null
+    cd "${REPO_DIR}"
     PUSH_DO=YES
     IFS=',' read -ra POLICIES <<< "${WSH_COMMAND_POLICY}"
     for POLICY in "${POLICIES[@]}"
@@ -684,8 +673,7 @@ dir_git_push()
             git push
         fi
     fi
-    popd > /dev/null
-}
+)
 
 
 dir_git_changelog_log()
@@ -695,16 +683,7 @@ dir_git_changelog_log()
     # $1 = lower bound (exclusive) or empty (unbounded)
     # $2 = upper bound (inclusive) or empty (unbounded)
     local RANGE_ARGS=()
-    if [ -n "$1" ] && [ -n "$2" ]
-    then
-        RANGE_ARGS=("$1..$2")
-    elif [ -n "$1" ]
-    then
-        RANGE_ARGS=("$1..")
-    elif [ -n "$2" ]
-    then
-        RANGE_ARGS=("$2")
-    fi
+    [ -z "$1$2" ] || RANGE_ARGS=("${1:+$1..}$2")
 
     git log --no-merges --format=$'%h\n%aN\n%s\n' "${RANGE_ARGS[@]}"
 }
@@ -763,13 +742,8 @@ status()
     if [ "${WSH_QUIET}" = "NO" ]
     then
         WSH_COMMAND_POLICY=show
-        scrape "${SOURCE_TYPE}" "${WSH_WORKSPACE_ROOT}"
+        "${SOURCE_TYPE}_scrape" "${WSH_WORKSPACE_ROOT}"
     fi
-}
-
-scrape()
-{
-    "$1_scrape" "${@:2}"
 }
 
 initialize_yaml_tool()
@@ -784,23 +758,14 @@ initialize_yaml_tool()
     for YAML_TOOL in "${YAML_TOOL_LIST[@]}"
     do
         WSH_YAML_TOOL="${YAML_TOOL}"
-        if command -v "${WSH_YAML_BINARY}" > /dev/null
-        then
-            break
-        fi
-
-        WSH_YAML_BINARY="${YAML_TOOL}"
-        if command -v "${WSH_YAML_BINARY}" > /dev/null
-        then
-            break
-        fi
-
-        WSH_YAML_BINARY="$( cd "$( dirname "${BASH_SOURCE[0]}" )" && pwd )/${YAML_TOOL}"
-        if command -v "${WSH_YAML_BINARY}" > /dev/null
-        then
-            break
-        fi
-
+        for CANDIDATE in "${WSH_YAML_BINARY}" "${YAML_TOOL}" "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/${YAML_TOOL}"
+        do
+            if command -v "${CANDIDATE}" > /dev/null
+            then
+                WSH_YAML_BINARY="${CANDIDATE}"
+                break 2
+            fi
+        done
         WSH_YAML_TOOL=""
     done
 
@@ -931,17 +896,6 @@ backup()
 {
     mkdir -p "${WSH_CACHE_DIR}"
     cp "${WSH_REPOLIST}" "${WSH_BACKUP_FILE}"
-}
-
-
-execute_command()
-{
-    for SOURCE_TYPE in ${WSH_SOURCE_TYPES}
-    do
-        wsh_echo ">>> $1: ${SOURCE_TYPE} sources ---"
-        "$1" "${SOURCE_TYPE}" "${@:2}"
-        wsh_echo "<<< $1: ${SOURCE_TYPE} sources ---"
-    done
 }
 
 
@@ -1480,43 +1434,37 @@ set_version()
 }
 
 
-version_number_write()
+version_number()
 {
-    case "$(basename "$1")" in
-        "CMakeLists.txt")
+    case "$1:$(basename "$2")" in
+        read:CMakeLists.txt)
+            tr '\n' ' ' < "$2" 2>/dev/null \
+                | sed -E -n 's/.*project[[:space:]]*\([^)]*VERSION[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' | head -n 1;;
+        write:CMakeLists.txt)
             # Loads the entire file into the pattern space so that multi-line project()
             # commands are handled correctly; sed -i alone processes one line at a time
             # and cannot match patterns spanning multiple lines.
             sed -i -E -e ':a' -e '$!N;$!ba' \
-                -e "s/(project[[:space:]]*\([^)]*VERSION[[:space:]]+)[0-9]+\.[0-9]+\.[0-9]+/\1$2/" "$1";;
-        "package.xml")
-            sed -i -E "s|(<version[^>]*>)[0-9]+\.[0-9]+\.[0-9]+(</version>)|\1$2\2|" "$1";;
-        "pyproject.toml")
-            sed -i -E "s/^(\s*version\s*=\s*[\"'])[0-9]+\.[0-9]+\.[0-9]+/\1$2/" "$1";;
-        "vcpkg.json")
-            sed -i -E "s/(\"version\"[[:space:]]*:[[:space:]]*\")[0-9]+\.[0-9]+\.[0-9]+/\1$2/" "$1";;
-    esac
-}
-
-version_number_read()
-{
-    case "$(basename "$1")" in
-        "CMakeLists.txt")
-            tr '\n' ' ' < "$1" 2>/dev/null \
-                | sed -E -n 's/.*project[[:space:]]*\([^)]*VERSION[[:space:]]+([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' | head -n 1;;
-        "package.xml")
-            sed -E -n 's/.*<version[^>]*>([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' "$1" 2>/dev/null | head -n 1;;
-        "pyproject.toml")
+                -e "s/(project[[:space:]]*\([^)]*VERSION[[:space:]]+)[0-9]+\.[0-9]+\.[0-9]+/\1$3/" "$2";;
+        read:package.xml)
+            sed -E -n 's/.*<version[^>]*>([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' "$2" 2>/dev/null | head -n 1;;
+        write:package.xml)
+            sed -i -E "s|(<version[^>]*>)[0-9]+\.[0-9]+\.[0-9]+(</version>)|\1$3\2|" "$2";;
+        read:pyproject.toml)
             sed -E -n 's/^[[:space:]]*version[[:space:]]*=[[:space:]]*["'"'"']([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' \
-                "$1" 2>/dev/null | head -n 1;;
-        "vcpkg.json")
-            sed -E -n 's/.*"version"[[:space:]]*:[[:space:]]*"([0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' "$1" 2>/dev/null | head -n 1;;
+                "$2" 2>/dev/null | head -n 1;;
+        write:pyproject.toml)
+            sed -i -E "s/^(\s*version\s*=\s*[\"'])[0-9]+\.[0-9]+\.[0-9]+/\1$3/" "$2";;
+        read:vcpkg.json)
+            sed -E -n 's/.*"version"[[:space:]]*:[[:space:]]*"([0-9]+\.[0-9]+\.[0-9]+)".*/\1/p' "$2" 2>/dev/null | head -n 1;;
+        write:vcpkg.json)
+            sed -i -E "s/(\"version\"[[:space:]]*:[[:space:]]*\")[0-9]+\.[0-9]+\.[0-9]+/\1$3/" "$2";;
     esac
 }
 
 dir_version_number_per_repo()
-{
-    pushd "$(realpath "$1")" > /dev/null
+(
+    cd "$(realpath "$1")"
 
     local BUMP_POLICY="$2"
     local DO_TAG="$3"
@@ -1552,7 +1500,7 @@ dir_version_number_per_repo()
             then
                 continue;
             fi
-            FILE_VERSION=$(version_number_read "${FILE}" || true)
+            FILE_VERSION=$(version_number read "${FILE}" || true)
             if [ -z "${CURRENT_VERSION}" ]
             then
                 CURRENT_VERSION="${FILE_VERSION}"
@@ -1600,7 +1548,7 @@ dir_version_number_per_repo()
         for FILE in "${FILES[@]}"
         do
             wsh_echo "Updating ${FILE}: '${CURRENT_VERSION}' -> '${TARGET_VERSION}'"
-            version_number_write "${FILE}" "${TARGET_VERSION}" \
+            version_number write "${FILE}" "${TARGET_VERSION}" \
                 || wsh_exit 81 "Failed to update version in '${FILE}'"
         done
 
@@ -1623,9 +1571,7 @@ dir_version_number_per_repo()
     then
         wsh_echo "Skipping tag: version already at '${TARGET_VERSION}'"
     fi
-
-    popd > /dev/null
-}
+)
 
 wsh_normalize_version()
 {
@@ -1730,7 +1676,7 @@ changelog_format_log_block()
 }
 
 dir_changelog_per_repo()
-{
+(
     local REPO_DIR
     REPO_DIR="$(realpath "$1")"
     local FILENAME="$2"
@@ -1740,28 +1686,24 @@ dir_changelog_per_repo()
         wsh_exit 8 "Directory '${REPO_DIR}' is not a git repository (required with --unmanaged)."
     fi
 
-    pushd "${REPO_DIR}" > /dev/null
+    cd "${REPO_DIR}"
 
     # Abort if the repository has no commits (e.g., freshly initialized).
     if ! git rev-parse --verify HEAD > /dev/null 2>&1
     then
-        popd > /dev/null
         wsh_echo "Skipping '${REPO_DIR}': no commits"
         return 0
     fi
 
-    local TAGS
-    TAGS=$(git tag -l --sort=creatordate "${WSH_FILTER}" 2>/dev/null)
-
     # Materialize the tag list and pad it with empty sentinels at both ends.
-    local -a TAG_ARR=("")
-    local TAG
-    while IFS= read -r TAG
-    do
-        [ -z "${TAG}" ] && continue
-        TAG_ARR+=("${TAG}")
-    done <<< "${TAGS}"
-    TAG_ARR+=("")
+    local TAG_LIST
+    TAG_LIST=$(git tag -l --sort=creatordate "${WSH_FILTER}" 2>/dev/null)
+    local -a TAG_ARR=()
+    if [ -n "${TAG_LIST}" ]
+    then
+        readarray -t TAG_ARR <<< "${TAG_LIST}"
+    fi
+    TAG_ARR=("" "${TAG_ARR[@]}" "")
 
     local HEADLINE="Changelog"
     {
@@ -1795,9 +1737,8 @@ dir_changelog_per_repo()
         fi
     done
 
-    popd > /dev/null
     wsh_echo "Generated changelog at ${FILENAME}"
-}
+)
 
 execute_changelog()
 {
@@ -1833,10 +1774,17 @@ snap_install()
     sudo snap install "$@"
 }
 
-wsh_download()
+wsh_download_bin()
 {
-    command -v "wget" > /dev/null || apt_install wget 1>&2
-    wget -O - "$@"
+    local URL="$1"
+    local BIN_PATH="${2:-"${HOME}/bin"}"
+    local NAME="$3"
+
+    mkdir -p "${BIN_PATH}"
+    pushd "${BIN_PATH}" > /dev/null
+    wget -O - "${URL}" > "${NAME}" || curl --fail --location "${URL}" > "${NAME}"
+    chmod +x "${NAME}"
+    popd > /dev/null
 }
 
 
@@ -1919,10 +1867,17 @@ do
             check_workspace "$1"
             if [ -z "$2" ]
             then
-                execute_command "$1" "${WSH_WORKSPACE_ROOT}"
-            else
-                execute_command "${@}"
+                set -- "$1" "${WSH_WORKSPACE_ROOT}"
             fi
+            for SOURCE_TYPE in ${WSH_SOURCE_TYPES}
+            do
+                wsh_echo ">>> $1: ${SOURCE_TYPE} sources ---"
+                case "$1" in
+                    status) "$1" "${SOURCE_TYPE}" "${@:2}";;
+                    scrape) "${SOURCE_TYPE}_scrape" "${@:2}";;
+                esac
+                wsh_echo "<<< $1: ${SOURCE_TYPE} sources ---"
+            done
             exit;;
 
         clean|update|unshallow|prune|push|feature_branches)
@@ -2023,8 +1978,7 @@ do
                                 snap_install yq
                                 ;;
                             download)
-                                wsh_download "https://github.com/mikefarah/yq/releases/latest/download/yq_linux_$(dpkg --print-architecture)" > "${BIN_PATH}/yq"
-                                chmod +x "${BIN_PATH}/yq"
+                                wsh_download_bin "https://github.com/mikefarah/yq/releases/latest/download/yq_linux_$(dpkg --print-architecture)" "${BIN_PATH}" yq
                                 ;;
                             *)
                                 wsh_exit 4 "Unsupported installation policy.";;
@@ -2041,19 +1995,11 @@ do
             exit;;
 
         upgrade)
-            BIN_PATH=${2:-"${HOME}/bin"}
-            mkdir -p "${BIN_PATH}"
-
-            wsh_download "https://github.com/asherikov/wshandler/releases/latest/download/wshandler" > "${BIN_PATH}/wshandler"
-            chmod +x "${BIN_PATH}/wshandler"
+            wsh_download_bin "https://github.com/asherikov/wshandler/releases/latest/download/wshandler" "$2" wshandler
             exit;;
 
         upgrade_appimage)
-            BIN_PATH=${2:-"${HOME}/bin"}
-            mkdir -p "${BIN_PATH}"
-
-            wsh_download "https://github.com/asherikov/wshandler/releases/latest/download/wshandler-yq-$(uname -m).AppImage" > "${BIN_PATH}/wshandler"
-            chmod +x "${BIN_PATH}/wshandler"
+            wsh_download_bin "https://github.com/asherikov/wshandler/releases/latest/download/wshandler-yq-$(uname -m).AppImage" "$2" wshandler
             exit;;
 
         *)

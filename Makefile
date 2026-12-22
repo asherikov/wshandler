@@ -681,6 +681,19 @@ test_changelog:
 	! sed -n '/^Forthcoming/,/^1\.1\.0 /p' tests/changelog/repo/CHANGELOG.rst | grep -q 'Feature commit'
 	! grep -q 'Merge feature branch' tests/changelog/repo/CHANGELOG.rst
 
+	REAL_GIT=$$(command -v git); \
+	mkdir -p tests/changelog/bin; \
+	{ \
+		printf '#!/usr/bin/env bash\n'; \
+		printf 'set -euo pipefail\n'; \
+		printf 'if [ "$${1:-}" = tag ]; then exit 129; fi\n'; \
+		printf 'exec "%s" "$$@"\n' "$${REAL_GIT}"; \
+	} > tests/changelog/bin/git; \
+	chmod +x tests/changelog/bin/git; \
+	printf 'SENTINEL\n' > tests/changelog/repo/CHANGELOG.rst; \
+	! PATH="$(CURDIR)/tests/changelog/bin:$${PATH}" ${WSHANDLER} -U changelog tests/changelog/repo; \
+	test "$$(cat tests/changelog/repo/CHANGELOG.rst)" = SENTINEL
+
 	# Non-version tags (those that don't match vX.Y.Z) are also included.
 	rm -rf tests/changelog/non_ver
 	mkdir -p tests/changelog/non_ver
