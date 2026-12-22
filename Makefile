@@ -24,6 +24,8 @@ test_clone_ws_prefer_version:
 
 test_type:
 	@${MAKE} wrap_test TEST=test_update
+	@${MAKE} wrap_test TEST=test_git_update_guards
+	@${MAKE} wrap_test TEST=test_update_error
 	@${MAKE} wrap_test TEST=test_remove
 	@${MAKE} wrap_test TEST=test_scrape
 	@${MAKE} wrap_test TEST=test_merge
@@ -114,6 +116,55 @@ test_update:
 	cd tests/update_new_repo/repo/ && git init
 	${WSHANDLER} -t ${TYPE} -r tests/update_new_repo --policy add scrape
 	${WSHANDLER} -t ${TYPE} --root tests/update_new_repo -p shallow update
+
+test_git_update_guards: setup_git
+	rm -rf tests/git_update_guards
+	mkdir -p tests/git_update_guards/ws
+	cd tests/git_update_guards && git init --bare remote.git
+	git -C tests/git_update_guards/remote.git symbolic-ref HEAD refs/heads/master
+	cd tests/git_update_guards && git clone remote.git seed
+	cd tests/git_update_guards/seed && printf 'A\n' > file && git add file && git commit -m base && git branch -M master && git tag target && git push origin master --tags
+	cd tests/git_update_guards && git clone remote.git ws/child
+	cd tests/git_update_guards && git clone remote.git root
+	cd tests/git_update_guards/ws/child && printf 'B\n' > file && git add file && printf 'A\n' > file
+	cd tests/git_update_guards/root && printf 'B\n' > file && git add file && printf 'A\n' > file
+	cd tests/git_update_guards/seed && printf 'remote\n' > remote && git add remote && git commit -m remote && git push origin master
+ifeq (${TYPE},rosinstall)
+	printf -- '- git:\n    local-name: child\n    uri: %s\n    version: master\n' "$(CURDIR)/tests/git_update_guards/remote.git" > tests/git_update_guards/child.${TYPE}
+	: > tests/git_update_guards/empty.${TYPE}
+else
+	printf 'repositories:\n    child:\n        type: git\n        url: %s\n        version: master\n' "$(CURDIR)/tests/git_update_guards/remote.git" > tests/git_update_guards/child.${TYPE}
+	printf 'repositories: {}\n' > tests/git_update_guards/empty.${TYPE}
+endif
+	${WSHANDLER} -t ${TYPE} --root tests/git_update_guards/ws --list $(CURDIR)/tests/git_update_guards/child.${TYPE} update
+	test "$$(git -C tests/git_update_guards/ws/child rev-parse HEAD)" = "$$(git -C tests/git_update_guards/seed rev-parse HEAD^)"
+	test "$$(git -C tests/git_update_guards/ws/child show :file)" = "B"
+	${WSHANDLER} -t ${TYPE} --root tests/git_update_guards/root --list $(CURDIR)/tests/git_update_guards/empty.${TYPE} update
+	test "$$(git -C tests/git_update_guards/root rev-parse HEAD)" = "$$(git -C tests/git_update_guards/seed rev-parse HEAD^)"
+	test "$$(git -C tests/git_update_guards/root show :file)" = "B"
+	mkdir -p tests/git_update_guards/unborn
+	cd tests/git_update_guards/unborn && git init && git remote add origin ../remote.git && git fetch
+	${WSHANDLER} -t ${TYPE} --root tests/git_update_guards/unborn --list $(CURDIR)/tests/git_update_guards/empty.${TYPE} -V target update
+	test "$$(git -C tests/git_update_guards/unborn describe --tags --exact-match 2>/dev/null)" = "target"
+	rm -rf tests/git_update_guards
+
+test_update_error:
+	bash -c 'git() { return 99; }; export -f git; ${WSHANDLER} -t ${TYPE} -r tests/update/ update "__no_matching_repository__"'
+	rm -rf tests/update_error
+	mkdir -p tests/update_error
+	${WSHANDLER} -t ${TYPE} -r tests/update_error add git repo nonexistent main
+	! ${WSHANDLER} -t ${TYPE} -r tests/update_error update > tests/update_error/output 2>&1
+	grep -F "WSH: Command update failed." tests/update_error/output
+	! ${WSHANDLER} -t ${TYPE} -q -r tests/update_error update > tests/update_error/quiet_output 2>&1
+	! grep -F "WSH: Command update failed." tests/update_error/quiet_output
+	printf 'repositories: [\n' > tests/update_error/.${TYPE}
+	mkdir -p tests/update_error/WSH: tests/update_error/failed.
+	! ${WSHANDLER} -t ${TYPE} -r tests/update_error clean > tests/update_error/malformed_stdout 2> tests/update_error/malformed_stderr
+	test ! -s tests/update_error/malformed_stdout
+	grep -F "WSH: Command clean failed." tests/update_error/malformed_stderr
+	test -d tests/update_error/WSH:
+	test -d tests/update_error/failed.
+	rm -rf tests/update_error
 
 test_scrape:
 	rm -rf tests/scrape
@@ -242,6 +293,9 @@ test_sparse:
 	${WSHANDLER} -t ${TYPE} --root tests/sparse/ clean
 	${WSHANDLER} -t ${TYPE} --root tests/sparse -p shallow,nolfs,nosubmodules update
 	${WSHANDLER} -t ${TYPE} --root tests/sparse -p shallow,nolfs,nosubmodules update
+	test -f tests/sparse/catkin/.git/info/sparse-checkout
+	test -d tests/sparse/catkin/cmake
+	test ! -e tests/sparse/catkin/doc
 
 test_root_git:
 	rm -Rf tests/root_git
@@ -268,11 +322,14 @@ test_env_subst:
 
 test_prefer_version:
 	${WSHANDLER} -t ${TYPE} --root tests/prefer_version/ clean
-	# prefer a nonexistent ref: at least one repo must match, should fail
+	# prefer a nonexistent ref: at least one repo must check it out, should fail
 	! ${WSHANDLER} -t ${TYPE} -r tests/prefer_version/ -V nonexistent_branch_that_does_not_exist update
 	# prefer an existing tag (1.3.0 exists in qpmad, 1.2.0 exists in staticoma)
 	${WSHANDLER} -t ${TYPE} -r tests/prefer_version/ -V 1.3.0 update
 	${WSHANDLER} -t ${TYPE} --root tests/prefer_version/ status | grep 1.3.0
+	touch tests/prefer_version/qpmad/local_change
+	! ${WSHANDLER} -t ${TYPE} -r tests/prefer_version/ --policy unmodified -V master update qpmad
+	rm tests/prefer_version/qpmad/local_change
 	# prefer an existing branch (master exists in both repos)
 	${WSHANDLER} -t ${TYPE} --root tests/prefer_version/ clean
 	${WSHANDLER} -t ${TYPE} -r tests/prefer_version/ -V master update

@@ -22,6 +22,16 @@ to `catkin_prepare_release` and `catkin_generate_changelog` tools from
 Features
 --------
 
+### Supported source types
+
+- Repository list formats:
+    - `repos` (default);
+    - `rosinstall` (<https://docs.ros.org/en/independent/api/rosinstall/html/rosinstall_file_format.html>).
+
+- Repository types:
+    - `git`.
+
+
 ### Stateful workflow
 
 `wshandler` mimics `wstool`'s 'stateful' workflow dropped in `vcstool`, i.e.,
@@ -91,16 +101,6 @@ contain `wshandler: {sparse: [<path>]}`, see `./tests/sparse` for examples.
 `version_number` updates package version number in multiple files at the same
 time with a single command, e.g., CMakeLists and package.xml. It also performs
 basic consistency checks and optionally commits and tags applied modifications.
-
-
-### Supported source types
-
-- Repository list formats:
-    - `repos` (default);
-    - `rosinstall` (<https://docs.ros.org/en/independent/api/rosinstall/html/rosinstall_file_format.html>).
-
-- Repository types:
-    - `git`.
 
 
 ### Changelog generation
