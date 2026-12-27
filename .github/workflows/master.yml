@@ -3,7 +3,11 @@ on:
         branches:
             - '**'
     pull_request:
-        types: [opened, reopened]
+        types: [opened, synchronize, reopened]
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.repository }}-${{ github.event.pull_request.head.sha || github.sha }}
+    cancel-in-progress: true
 
 jobs:
     ubuntu20-download-yq:
@@ -32,6 +36,7 @@ jobs:
         steps:
             - uses: actions/checkout@v7
             - run: ./wshandler install_test_deps
+            - run: sudo ./wshandler -y yq --policy download install /usr/bin/
             - run: make test YAML_TOOL=yq
 
     ubuntu22-apt-gojq:
@@ -42,7 +47,7 @@ jobs:
             - run: sudo ./wshandler -y gojq --policy apt install /usr/bin/
             - run: make test YAML_TOOL=gojq
             - run: sudo ./wshandler upgrade /usr/bin/
-            - run: wshandler --version
+            - run: /usr/bin/wshandler --version
 
     ubuntu22-download-yq:
         runs-on: ubuntu-22.04
@@ -52,17 +57,28 @@ jobs:
             - run: sudo ./wshandler -y yq --policy download install /usr/bin/
             - run: make test YAML_TOOL=yq
             - run: sudo ./wshandler upgrade /usr/bin/
-            - run: wshandler --version
+            - run: /usr/bin/wshandler --version
 
     ubuntu22-snap-yq:
         runs-on: ubuntu-22.04
         steps:
+            - name: Check Snap availability
+              id: snap
+              run: |
+                  if command -v snap > /dev/null &&
+                      sudo systemctl start snapd.socket; then
+                      echo "available=true" >> "${GITHUB_OUTPUT}"
+                  else
+                      echo "available=false" >> "${GITHUB_OUTPUT}"
+                  fi
             - uses: actions/checkout@v7
-            - run: ./wshandler install_test_deps
-            - run: sudo ./wshandler -y yq --policy snap install /usr/bin/
-            - run: make test YAML_TOOL=yq
-            - run: sudo ./wshandler upgrade /usr/bin/
-            - run: wshandler --version
+            - if: steps.snap.outputs.available == 'true'
+              run: |
+                  ./wshandler install_test_deps
+                  sudo ./wshandler -y yq --policy snap install /usr/bin/
+                  make test YAML_TOOL=yq
+                  sudo ./wshandler upgrade /usr/bin/
+                  wshandler --version
 
     ubuntu24-gojq:
         runs-on: ubuntu-24.04
@@ -103,6 +119,6 @@ jobs:
             - run: make appimage_deps
             - run: make appimage ARCH=x86_64 YQ_ARCH=amd64 WSHANDLER_VERSION=1.1.1
             - run: make appimage ARCH=aarch64 YQ_ARCH=arm64
-            - run: make test WSHANDLER=./build/appimage/wshandler-yq-x86_64.AppImage
-            - run: sudo ./build/appimage/wshandler-yq-x86_64.AppImage upgrade_appimage /usr/bin/
-            - run: wshandler --version
+            - run: APPIMAGE_EXTRACT_AND_RUN=1 make test WSHANDLER=./build/appimage/wshandler-yq-x86_64.AppImage
+            - run: sudo env APPIMAGE_EXTRACT_AND_RUN=1 ./build/appimage/wshandler-yq-x86_64.AppImage upgrade_appimage /usr/bin/
+            - run: APPIMAGE_EXTRACT_AND_RUN=1 /usr/bin/wshandler --version

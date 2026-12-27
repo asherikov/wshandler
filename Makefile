@@ -514,9 +514,9 @@ test_version_number: setup_git
 	${WSHANDLER} -t ${TYPE} -r tests/version_number -p bump_patch version_number
 	grep 'project(foo VERSION 1.0.2)' tests/version_number/missing/CMakeLists.txt > /dev/null
 
-	# --- test: no files at all, skip silently ---
+	# --- test: no files and no git repo, should fail ---
 	${MAKE} test_version_number_init VN_DIR=empty
-	${WSHANDLER} -t ${TYPE} -r tests/version_number -p bump_patch version_number 2>&1 | grep -v "Processing" | grep . && exit 1 || true
+	! ${WSHANDLER} -t ${TYPE} -r tests/version_number -p bump_patch version_number empty
 
 	# --- test: default policy is 'set', requires version ---
 	${MAKE} test_version_number_init VN_DIR=missing
@@ -624,6 +624,107 @@ test_version_number: setup_git
 	grep '  VERSION 1.0.1)' tests/version_number/mline/CMakeLists.txt > /dev/null
 	${WSHANDLER} -t ${TYPE} -r tests/version_number -p set version_number 5.0.0 mline
 	grep '  VERSION 5.0.0)' tests/version_number/mline/CMakeLists.txt > /dev/null
+
+	# --- test: tag-based version discovery requires file and tag to match ---
+	mkdir -p tests/version_number/tag_discover
+	printf 'cmake_minimum_required(VERSION 3.8)\nproject(foo VERSION 1.2.3)\n' > tests/version_number/tag_discover/CMakeLists.txt
+	cd tests/version_number/tag_discover && git init -q && git add -A
+	cd tests/version_number/tag_discover && git -c user.name=test -c user.email=test@test commit -q -m "init"
+	# Tag older than file version: mismatch must fail.
+	cd tests/version_number/tag_discover && git tag 0.5.0
+	${MAKE} test_version_number_init VN_DIR=tag_discover
+	! ${WSHANDLER} -t ${TYPE} -r tests/version_number -p bump_patch version_number tag_discover
+	# Tag newer than file version: mismatch must fail.
+	cd tests/version_number/tag_discover && git tag 2.0.0
+	! ${WSHANDLER} -t ${TYPE} -r tests/version_number -p bump_patch version_number tag_discover
+	# Non-semver tags are ignored, but the largest semver tag still has to
+	# match the file version, so this still fails.
+	cd tests/version_number/tag_discover && git tag release-2024-01
+	cd tests/version_number/tag_discover && git tag v9.9.9-rc1
+	! ${WSHANDLER} -t ${TYPE} -r tests/version_number -p bump_patch version_number tag_discover
+
+	# --- test: version discovery matches complete tag names only ---
+	mkdir -p tests/version_number/tag_names
+	printf 'cmake_minimum_required(VERSION 3.8)\nproject(foo VERSION 1.2.3)\n' > tests/version_number/tag_names/CMakeLists.txt
+	cd tests/version_number/tag_names && git init -q && git add -A \
+		&& git -c user.name=test -c user.email=test@test commit -q -m "init"
+	cd tests/version_number/tag_names && git tag v9.9.9-rc1
+	cd tests/version_number/tag_names && git tag 1.2.3-rc1
+	cd tests/version_number/tag_names && git tag backup-99.0.0
+	${MAKE} test_version_number_init VN_DIR=tag_names
+	${WSHANDLER} -t ${TYPE} -r tests/version_number -p bump_patch,tag version_number tag_names
+	grep 'project(foo VERSION 1.2.4)' tests/version_number/tag_names/CMakeLists.txt > /dev/null
+	git -C tests/version_number/tag_names tag --list | grep -qx '1.2.4'
+
+	# --- test: tag-only repositories ignore prefixed and prerelease tags by default ---
+	mkdir -p tests/version_number/tag_only_invalid
+	cd tests/version_number/tag_only_invalid && git init -q
+	cd tests/version_number/tag_only_invalid && printf 'base\n' > file && git add file \
+		&& git -c user.name=test -c user.email=test@test commit -q -m "init" \
+		&& git tag v9.9.9-rc1 && git tag 1.2.3-rc1 && git tag backup-99.0.0
+	${MAKE} test_version_number_init VN_DIR=tag_only_invalid
+	! ${WSHANDLER} -t ${TYPE} -r tests/version_number -p bump_patch,tag version_number tag_only_invalid
+	! git -C tests/version_number/tag_only_invalid tag --list | grep -Eq '^(9\.9\.10|1\.2\.4|99\.0\.1)$$'
+
+	# --- test: configurable version prefix applies to discovery and creation ---
+	mkdir -p tests/version_number/tag_prefix
+	printf 'cmake_minimum_required(VERSION 3.8)\nproject(foo VERSION 1.2.3)\n' > tests/version_number/tag_prefix/CMakeLists.txt
+	cd tests/version_number/tag_prefix && git init -q && git add -A \
+		&& git -c user.name=test -c user.email=test@test commit -q -m "init"
+	cd tests/version_number/tag_prefix && git tag release-1.2.3
+	cd tests/version_number/tag_prefix && git tag 8.0.0
+	cd tests/version_number/tag_prefix && git tag v9.9.9-rc1
+	${MAKE} test_version_number_init VN_DIR=tag_prefix
+	${WSHANDLER} --version-prefix release- -t ${TYPE} -r tests/version_number -p bump_patch,tag version_number tag_prefix
+	grep 'project(foo VERSION 1.2.4)' tests/version_number/tag_prefix/CMakeLists.txt > /dev/null
+	git -C tests/version_number/tag_prefix tag --list | grep -qx 'release-1.2.4'
+	! git -C tests/version_number/tag_prefix tag --list | grep -qx '1.2.4'
+	${WSHANDLER} -x release- -t ${TYPE} -r tests/version_number -p bump_patch,tag version_number tag_prefix
+	grep 'project(foo VERSION 1.2.5)' tests/version_number/tag_prefix/CMakeLists.txt > /dev/null
+	git -C tests/version_number/tag_prefix tag --list | grep -qx 'release-1.2.5'
+	! git -C tests/version_number/tag_prefix tag --list | grep -qx '1.2.5'
+
+	# --- test: invalid tag prefixes fail before version files are mutated ---
+	mkdir -p tests/version_number/tag_invalid_prefix
+	printf 'cmake_minimum_required(VERSION 3.8)\nproject(foo VERSION 1.2.3)\n' > tests/version_number/tag_invalid_prefix/CMakeLists.txt
+	cd tests/version_number/tag_invalid_prefix && git init -q && git add -A \
+		&& git -c user.name=test -c user.email=test@test commit -q -m "init" \
+		&& git tag 1.2.3
+	${MAKE} test_version_number_init VN_DIR=tag_invalid_prefix
+	! ${WSHANDLER} --version-prefix 'bad..' -t ${TYPE} -r tests/version_number \
+		-p bump_patch,tag version_number tag_invalid_prefix > tests/version_number/tag_invalid_prefix.output 2>&1
+	grep -q "Invalid tag name 'bad..1.2.4'" tests/version_number/tag_invalid_prefix.output
+	grep 'project(foo VERSION 1.2.3)' tests/version_number/tag_invalid_prefix/CMakeLists.txt > /dev/null
+	test "$$(git -C tests/version_number/tag_invalid_prefix rev-list --count HEAD)" = "1"
+	git -C tests/version_number/tag_invalid_prefix show-ref --verify --quiet refs/tags/1.2.3
+
+	# --- test: option-like tag prefixes are treated as literal tag names ---
+	mkdir -p tests/version_number/tag_option_prefix
+	printf 'cmake_minimum_required(VERSION 3.8)\nproject(foo VERSION 1.2.3)\n' > tests/version_number/tag_option_prefix/CMakeLists.txt
+	cd tests/version_number/tag_option_prefix && git init -q && git add -A \
+		&& git -c user.name=test -c user.email=test@test commit -q -m "init" \
+		&& git tag 1.2.3
+	${MAKE} test_version_number_init VN_DIR=tag_option_prefix
+	${WSHANDLER} --version-prefix -d -t ${TYPE} -r tests/version_number \
+		-p set,tag version_number 1.2.3 tag_option_prefix
+	git -C tests/version_number/tag_option_prefix show-ref --verify --quiet refs/tags/1.2.3
+	git -C tests/version_number/tag_option_prefix show-ref --verify --quiet refs/tags/-d1.2.3
+
+	# --- test: bump policies can create a tag in a tag-only repository ---
+	mkdir -p tests/version_number/tag_only
+	cd tests/version_number/tag_only && git init -q
+	cd tests/version_number/tag_only && printf 'base\n' > file && git add file \
+		&& git -c user.name=test -c user.email=test@test commit -q -m "init" && git tag 1.2.3
+	${MAKE} test_version_number_init VN_DIR=tag_only
+	${WSHANDLER} -t ${TYPE} -r tests/version_number -p bump_patch,tag version_number tag_only
+	test "$$(git -C tests/version_number/tag_only rev-list --count HEAD)" = "1"
+	test "$$(git -C tests/version_number/tag_only rev-parse 1.2.4^{commit})" = "$$(git -C tests/version_number/tag_only rev-parse HEAD)"
+	${WSHANDLER} -t ${TYPE} -r tests/version_number -p set,tag version_number 2.0.0 tag_only
+	test "$$(git -C tests/version_number/tag_only rev-list --count HEAD)" = "1"
+	test "$$(git -C tests/version_number/tag_only rev-parse 2.0.0^{commit})" = "$$(git -C tests/version_number/tag_only rev-parse HEAD)"
+	${WSHANDLER} -t ${TYPE} -r tests/version_number -p set,tag version_number 2.0.0 tag_only 2>&1 | grep "Skipping tag"
+	${WSHANDLER} -U -p bump_patch version_number tests/version_number/tag_only tests/version_number/unmanaged
+	grep 'project(foo VERSION 9.8.8)' tests/version_number/unmanaged/CMakeLists.txt > /dev/null
 
 	# --- cleanup ---
 	rm -rf tests/version_number
@@ -827,6 +928,15 @@ test_release: setup_git
 	# --- test: invalid version format should fail ---
 	! ${WSHANDLER} -t ${TYPE} -r tests/release release 1.2.x
 
+	# --- test: invalid tag prefixes fail before release files are mutated ---
+	${MAKE} test_release_init
+	! ${WSHANDLER} --version-prefix 'bad..' -t ${TYPE} -r tests/release \
+		release 4.0.0 repo_a > tests/release/invalid_prefix.output 2>&1
+	grep -q "Invalid tag name 'bad..4.0.0'" tests/release/invalid_prefix.output
+	grep 'project(foo VERSION 1.0.0)' tests/release/repo_a/CMakeLists.txt > /dev/null
+	test ! -e tests/release/repo_a/CHANGELOG.rst
+	test "$$(git -C tests/release/repo_a rev-list --count HEAD)" = "2"
+
 	# --- test: full release updates version files, writes changelog, commits, tags ---
 	# The 'v' prefix exercises relaxed-version normalization as part of the
 	# end-to-end check; bare-format coverage lives in test_version_number.
@@ -845,6 +955,9 @@ test_release: setup_git
 	git -C tests/release/repo_a log --oneline | grep 'Bump version to 1.2.3' > /dev/null
 	git -C tests/release/repo_b tag --list | grep '1\.2\.3' > /dev/null
 	git -C tests/release/repo_b log --oneline | grep 'Bump version to 1.2.3' > /dev/null
+
+	# --- test: releasing the same version again skips commit/tag ---
+	${WSHANDLER} -t ${TYPE} -r tests/release release 1.2.3 2>&1 | grep "Skipping tag"
 
 	# --- test: repo filtering (only repo_a is released) ---
 	${MAKE} test_release_init
@@ -869,6 +982,58 @@ test_release: setup_git
 	test -f tests/release/unmanaged/CHANGELOG.rst
 	grep -q '^3\.4\.5 ' tests/release/unmanaged/CHANGELOG.rst
 	git -C tests/release/unmanaged tag --list | grep '3\.4\.5' > /dev/null
+
+	# --- test: bump_patch policy works without <VERSION> and still tags ---
+	${MAKE} test_release_init
+	${WSHANDLER} -t ${TYPE} -r tests/release -p bump_patch release
+	grep 'project(foo VERSION 1.0.1)' tests/release/repo_a/CMakeLists.txt > /dev/null
+	grep 'project(foo VERSION 1.0.1)' tests/release/repo_b/CMakeLists.txt > /dev/null
+	# changelog is generated; its top section is titled with the computed version
+	grep -q '^1\.0\.1 ' tests/release/repo_a/CHANGELOG.rst
+	! grep -q '^Forthcoming' tests/release/repo_a/CHANGELOG.rst
+	git -C tests/release/repo_a tag --list | grep '1\.0\.1' > /dev/null
+	git -C tests/release/repo_a log --oneline | grep 'Bump version to 1.0.1' > /dev/null
+	git -C tests/release/repo_b tag --list | grep '1\.0\.1' > /dev/null
+
+	# --- test: default set release tags a tag-only repository ---
+	${MAKE} test_release_init
+	git -C tests/release/repo_a rm -q CMakeLists.txt
+	git -C tests/release/repo_a commit -q -m "remove version file"
+	${WSHANDLER} -t ${TYPE} -r tests/release release 2.1.0 repo_a
+	test -f tests/release/repo_a/CHANGELOG.rst
+	grep -q '^2\.1\.0 ' tests/release/repo_a/CHANGELOG.rst
+	test "$$(git -C tests/release/repo_a rev-list --count HEAD)" = "3"
+	test "$$(git -C tests/release/repo_a rev-parse 2.1.0^{commit})" = "$$(git -C tests/release/repo_a rev-parse HEAD)"
+
+	# --- test: bump release handles version files in nested package directories ---
+	${MAKE} test_release_init
+	rm tests/release/repo_a/CMakeLists.txt
+	mkdir -p tests/release/repo_a/pkg_a tests/release/repo_a/pkg_b
+	cp tests/version_number_data/all/CMakeLists.txt tests/release/repo_a/pkg_a/
+	cp tests/version_number_data/all/CMakeLists.txt tests/release/repo_a/pkg_b/
+	git -C tests/release/repo_a add -A
+	git -C tests/release/repo_a commit -q -m "nested packages"
+	${WSHANDLER} -t ${TYPE} -r tests/release -p bump_patch release repo_a
+	grep 'project(foo VERSION 1.0.1)' tests/release/repo_a/pkg_a/CMakeLists.txt > /dev/null
+	grep 'project(foo VERSION 1.0.1)' tests/release/repo_a/pkg_b/CMakeLists.txt > /dev/null
+	test -f tests/release/repo_a/CHANGELOG.rst
+	test ! -f tests/release/repo_a/pkg_a/CHANGELOG.rst
+	test ! -f tests/release/repo_a/pkg_b/CHANGELOG.rst
+	git -C tests/release/repo_a tag --list | grep '1\.0\.1' > /dev/null
+
+	# --- test: explicit set,tag policy matches the default behavior ---
+	${MAKE} test_release_init
+	${WSHANDLER} -t ${TYPE} -r tests/release -p set,tag release 5.0.0
+	grep 'project(foo VERSION 5.0.0)' tests/release/repo_a/CMakeLists.txt > /dev/null
+	grep -q '^5\.0\.0 ' tests/release/repo_a/CHANGELOG.rst
+	git -C tests/release/repo_a tag --list | grep '5\.0\.0' > /dev/null
+
+	# --- test: unsupported policy should fail ---
+	! ${WSHANDLER} -t ${TYPE} -r tests/release -p bogus_policy release 1.2.3
+
+	# --- test: with bump policies the first argument is a repo pattern ---
+	${MAKE} test_release_init
+	! ${WSHANDLER} -t ${TYPE} -r tests/release -p bump_patch release nonexistent_repo
 
 	# --- cleanup ---
 	rm -rf tests/release
@@ -909,12 +1074,13 @@ appimage:
 	cp appimage/wshandler.desktop "${APPDIR}"
 	# --appimage-extract-and-run to avoid dependency on fuse in CI
 	cd build/appimage \
-		&& ./appimagetool-x86_64.AppImage \
+		&& ./appimagetool-x86_64.AppImage --appimage-extract-and-run \
 		AppDir_${ARCH} wshandler-yq-${ARCH}.AppImage
 	# broken?
 	# --updateinformation "gh-releases-zsync|asherikov|wshandler|latest|wshandler-${ARCH}.AppImage.zsync"
 
 appimage_deps:
+	sudo apt update
 	sudo apt install -y --no-install-recommends desktop-file-utils zsync
 
 setup_git:

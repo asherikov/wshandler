@@ -63,6 +63,7 @@ help()
     wsh_echo "                                                      #should be set after -r and -t."
     wsh_echo "  -T|--tag <TAG>                 {}                   # Filter repositories by tags"
     wsh_echo "                                                      #can be specified multiple times"
+    wsh_echo "  -x|--version-prefix <PREFIX>   {}                   # Prefix for version tags used by version_number and release"
     wsh_echo "  -e|--env-subst                                      # Perform environment variable substitution"
     wsh_echo "                                                      #in repository lists (disabled by default),"
     wsh_echo "                                                      #gettext envsubst has to be installed"
@@ -146,7 +147,9 @@ help()
     wsh_echo "    [-f|--filter <GLOB_PATTERN>] [-V|--target-version <VERSION> {Forthcoming}]"
     wsh_echo "      [-o|--output <FILENAME> {CHANGELOG.rst}] changelog [<PACKAGE_NAME> ...]"
     wsh_echo "      # generate changelog file, --filter restricts which git tags get sections"
-    wsh_echo "    [-f|--filter <GLOB_PATTERN>] release <VERSION> [<REPO> ...]  # combined changelog + version_number set,tag"
+    wsh_echo "    [-f|--filter <GLOB_PATTERN>] [-p|--policy <POLICY {set}>] release [<VERSION>] [<REPO> ...]"
+    wsh_echo "      # combined changelog + version_number; always commits changes and creates a tag"
+    wsh_echo "      # bump policies compute <VERSION> and use it as the changelog title"
     wsh_echo ""
     wsh_echo "  Branching commands:"
     wsh_echo "    branch show ['<GREP_PATTERN>']                    # show matching branches"
@@ -675,6 +678,34 @@ dir_git_push()
     fi
 )
 
+
+dir_git_largest_tag()
+{
+    # Prints the largest X.Y.Z tag in the current git repository, or empty
+    # string if no version-like tags exist
+    if [ ! -d "./.git" ]
+    then
+        return 0
+    fi
+    local TAG_PREFIX="${1-${WSH_VERSION_PREFIX:-}}"
+    local TAG VERSION
+    local -a VERSIONS=()
+    while IFS= read -r TAG
+    do
+        VERSION="${TAG}"
+        if [ -n "${TAG_PREFIX}" ]
+        then
+            case "${TAG}" in
+                "${TAG_PREFIX}"*) VERSION="${TAG#"${TAG_PREFIX}"}";;
+                *) continue;;
+            esac
+        fi
+        [[ "${VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+        VERSIONS+=("${VERSION}")
+    done < <(git tag -l 2>/dev/null)
+    [ ${#VERSIONS[@]} -gt 0 ] || return 0
+    printf '%s\n' "${VERSIONS[@]}" | sort -V -r | head -n 1
+}
 
 dir_git_changelog_log()
 {
@@ -1462,6 +1493,23 @@ version_number()
     esac
 }
 
+version_tag_validate()
+{
+    local TAG_NAME="$1"
+    git check-ref-format "refs/tags/${TAG_NAME}" > /dev/null 2>&1 \
+        || wsh_exit 94 "Invalid tag name '${TAG_NAME}'"
+}
+
+version_tag_create()
+{
+    local TAG_NAME="$1"
+    local HEAD_COMMIT
+    HEAD_COMMIT=$(git rev-parse --verify HEAD)
+    git update-ref --stdin <<EOF
+create refs/tags/${TAG_NAME} ${HEAD_COMMIT}
+EOF
+}
+
 dir_version_number_per_repo()
 (
     cd "$(realpath "$1")"
@@ -1469,14 +1517,109 @@ dir_version_number_per_repo()
     local BUMP_POLICY="$2"
     local DO_TAG="$3"
     local TARGET_VERSION="$4"
+    local TAG_NAME
+    local -a VERSION_NUMBER_FILES
+    local VERSION_NUMBER_CURRENT
+    local FILE
 
-    local CURRENT_VERSION
-    local -a FILES=()
+    version_number_compute "${BUMP_POLICY}"
+    case "${BUMP_POLICY}" in
+        bump_*)
+            TARGET_VERSION=$(version_number_target "${BUMP_POLICY}" "${VERSION_NUMBER_CURRENT}")
+            ;;
+    esac
+    TAG_NAME="${WSH_VERSION_PREFIX}${TARGET_VERSION}"
+    if [ "${DO_TAG}" = "YES" ]
+    then
+        version_tag_validate "${TAG_NAME}"
+    fi
+
+    case "${BUMP_POLICY}" in
+        set)
+            if [ ${#VERSION_NUMBER_FILES[@]} -eq 0 ] \
+                || [ "${VERSION_NUMBER_CURRENT}" = "${TARGET_VERSION}" ]
+            then
+                if [ "${DO_TAG}" = "YES" ]
+                then
+                    dir_git_assert "./"
+                    if git show-ref --verify --quiet "refs/tags/${TAG_NAME}"
+                    then
+                        wsh_echo "Skipping tag: tag '${TAG_NAME}' already exists"
+                    else
+                        version_tag_create "${TAG_NAME}" || wsh_exit 89 "Failed to create tag '${TAG_NAME}'"
+                        wsh_echo "Created tag '${TAG_NAME}'"
+                    fi
+                fi
+                return 0
+            fi
+            ;;
+        bump_*)
+            if [ ${#VERSION_NUMBER_FILES[@]} -eq 0 ]
+            then
+                if [ "${DO_TAG}" = "YES" ]
+                then
+                    dir_git_assert "./"
+                    version_tag_create "${TAG_NAME}" || wsh_exit 89 "Failed to create tag '${TAG_NAME}'"
+                    wsh_echo "Created tag '${TAG_NAME}'"
+                fi
+                return 0
+            fi
+            ;;
+    esac
+
+    # Update files
+    for FILE in "${VERSION_NUMBER_FILES[@]}"
+    do
+        wsh_echo "Updating ${FILE} to '${TARGET_VERSION}'"
+        version_number write "${FILE}" "${TARGET_VERSION}" \
+            || wsh_exit 81 "Failed to update version in '${FILE}'"
+    done
+
+    # Tag: commit changes and create a git tag
+    if [ "${DO_TAG}" = "YES" ]
+    then
+        dir_git_assert "./"
+
+        # git add, commit, tag
+        for FILE in "${VERSION_NUMBER_FILES[@]}"
+        do
+            git add "${FILE}" 2>/dev/null || true
+        done
+        git commit -m "Bump version to ${TARGET_VERSION}" || wsh_exit 88 "Failed to commit version changes"
+        version_tag_create "${TAG_NAME}" || wsh_exit 89 "Failed to create tag '${TAG_NAME}'"
+
+        wsh_echo "Created tag '${TAG_NAME}'"
+    fi
+)
+
+version_number_target()
+{
+    local BUMP_POLICY="$1"
+    local CURRENT_VERSION="$2"
+    local MAJOR MINOR PATCH
+
+    IFS='.' read -r MAJOR MINOR PATCH <<< "${CURRENT_VERSION}"
+    case "${BUMP_POLICY}" in
+        bump_major)
+            echo "$((MAJOR + 1)).0.0";;
+        bump_minor)
+            echo "${MAJOR}.$((MINOR + 1)).0";;
+        bump_patch)
+            echo "${MAJOR}.${MINOR}.$((PATCH + 1))";;
+    esac
+}
+
+version_number_compute()
+{
+    VERSION_NUMBER_FILES=()
+    VERSION_NUMBER_CURRENT=""
+    local CURRENT_VERSION=""
     local -a PROCESS_DIRS=()
+    local BUMP_POLICY="$1"
+    local DIR NAME PDIR SOURCE_TYPE
 
     # Find version files at arbitrary depth; once a directory containing
     # version files is found, its subdirectories are excluded.
-
     local FOUND_PATHS
     # shellcheck disable=SC2046
     FOUND_PATHS=$(find "./" -type f \( -name "${WSH_VERSION_FILES[0]}" \
@@ -1484,7 +1627,10 @@ dir_version_number_per_repo()
         2>/dev/null | xargs -0 --no-run-if-empty -I {} realpath -z "{}" | xargs -0 -I {} dirname "{}" | sort -u)
 
     local -a ALL_DIRS=()
-    readarray -t ALL_DIRS <<< "${FOUND_PATHS}"
+    if [ -n "${FOUND_PATHS}" ]
+    then
+        readarray -t ALL_DIRS <<< "${FOUND_PATHS}"
+    fi
     for DIR in "${ALL_DIRS[@]}"
     do
         for PDIR in "${PROCESS_DIRS[@]}"
@@ -1500,6 +1646,7 @@ dir_version_number_per_repo()
             then
                 continue;
             fi
+            local FILE_VERSION
             FILE_VERSION=$(version_number read "${FILE}" || true)
             if [ -z "${CURRENT_VERSION}" ]
             then
@@ -1516,62 +1663,38 @@ dir_version_number_per_repo()
                     CURRENT_VERSION="force_apply_set_policy"
                 fi
             fi
-            FILES+=("${FILE}")
+            VERSION_NUMBER_FILES+=("${FILE}")
         done
         PROCESS_DIRS+=("${DIR%/}")
     done
 
-    # Skip silently if no version files with readable versions were found
-    if [ ${#FILES[@]} -eq 0 ]
+    # Verify against the largest tag, unless the 'set' policy is supplying an
+    # explicit override that must win over any disagreement with file versions.
+    if [ "${CURRENT_VERSION}" != "force_apply_set_policy" ] && [ "${BUMP_POLICY}" != "set" ]
     then
-        return 0
-    fi
-
-    if [ "${BUMP_POLICY}" != "set" ]
-    then
-        local MAJOR MINOR PATCH
-        IFS='.' read -r MAJOR MINOR PATCH <<< "${CURRENT_VERSION}"
-
-        case "${BUMP_POLICY}" in
-            bump_major)
-                TARGET_VERSION="$((MAJOR + 1)).0.0";;
-            bump_minor)
-                TARGET_VERSION="${MAJOR}.$((MINOR + 1)).0";;
-            bump_patch)
-                TARGET_VERSION="${MAJOR}.${MINOR}.$((PATCH + 1))";;
-        esac
-    fi
-
-    # Update files
-    if [ "${CURRENT_VERSION}" != "${TARGET_VERSION}" ]
-    then
-        for FILE in "${FILES[@]}"
+        local TAG_VERSION=""
+        for SOURCE_TYPE in ${WSH_SOURCE_TYPES}
         do
-            wsh_echo "Updating ${FILE}: '${CURRENT_VERSION}' -> '${TARGET_VERSION}'"
-            version_number write "${FILE}" "${TARGET_VERSION}" \
-                || wsh_exit 81 "Failed to update version in '${FILE}'"
+            TAG_VERSION=$("dir_${SOURCE_TYPE}_largest_tag" "${WSH_VERSION_PREFIX}" || true)
+            [ -n "${TAG_VERSION}" ] && break
         done
-
-        # Tag: commit changes and create a git tag
-        if [ "${DO_TAG}" = "YES" ]
+        if [ -z "${CURRENT_VERSION}" ]
         then
-            dir_git_assert "./"
-
-            # git add, commit, tag
-            for FILE in "${FILES[@]}"
-            do
-                git add "${FILE}" 2>/dev/null || true
-            done
-            git commit -m "Bump version to ${TARGET_VERSION}" || wsh_exit 88 "Failed to commit version changes"
-            git tag "${TARGET_VERSION}" || wsh_exit 89 "Failed to create tag '${TARGET_VERSION}'"
-
-            wsh_echo "Created tag '${TARGET_VERSION}'"
+            if [ -z "${TAG_VERSION}" ]
+            then
+                wsh_exit 87 "No version found in version files or tags"
+            fi
+            CURRENT_VERSION="${TAG_VERSION}"
+        else
+            if [ -n "${TAG_VERSION}" ] && [ "${CURRENT_VERSION}" != "${TAG_VERSION}" ]
+            then
+                wsh_exit 93 "Version mismatch between file '${CURRENT_VERSION}' and tag '${TAG_VERSION}'"
+            fi
         fi
-    elif [ "${DO_TAG}" = "YES" ]
-    then
-        wsh_echo "Skipping tag: version already at '${TARGET_VERSION}'"
     fi
-)
+
+    VERSION_NUMBER_CURRENT="${CURRENT_VERSION}"
+}
 
 wsh_normalize_version()
 {
@@ -1590,11 +1713,22 @@ wsh_normalize_version()
     echo "${PARTS[0]}.${PARTS[1]}.${PARTS[2]}"
 }
 
-execute_version_number()
+execute_version_update()
 {
-    # Parse policies from WSH_COMMAND_POLICY (comma-separated)
+    local COMMAND_NAME="$1"
+    shift
+
     local BUMP_POLICY="set"
     local DO_TAG=NO
+    if [ "${COMMAND_NAME}" = "release" ]
+    then
+        DO_TAG=YES
+    fi
+
+    # Parses WSH_COMMAND_POLICY (comma-separated) into BUMP_POLICY and DO_TAG,
+    local TARGET_VERSION=""
+    local POLICY
+    local -a POLICIES
 
     IFS=',' read -ra POLICIES <<< "${WSH_COMMAND_POLICY}"
     for POLICY in "${POLICIES[@]}"
@@ -1609,13 +1743,11 @@ execute_version_number()
             default)
                 ;;
             *)
-                wsh_exit 84 "Unsupported version_number policy '${POLICY}'"
+                wsh_exit 84 "Unsupported ${COMMAND_NAME} policy '${POLICY}'"
                 ;;
         esac
     done
 
-    # For 'set' policy, the version is the first positional argument
-    local TARGET_VERSION=""
     WSH_NAME_PATTERNS=()
     if [ "${BUMP_POLICY}" = "set" ]
     then
@@ -1625,7 +1757,7 @@ execute_version_number()
         WSH_NAME_PATTERNS=("${@:1}")
     fi
 
-    execute_per_repo_command "version_number" "${BUMP_POLICY}" "${DO_TAG}" "${TARGET_VERSION}"
+    execute_per_repo_command "${COMMAND_NAME}" "${BUMP_POLICY}" "${DO_TAG}" "${TARGET_VERSION}"
 }
 
 changelog_rule()
@@ -1680,6 +1812,7 @@ dir_changelog_per_repo()
     local REPO_DIR
     REPO_DIR="$(realpath "$1")"
     local FILENAME="$2"
+    local TARGET_VERSION="$3"
     if [ "${WSH_UNMANAGED}" = "YES" ] \
         && ! (cd "${REPO_DIR}" && git rev-parse --git-dir >/dev/null 2>&1)
     then
@@ -1724,7 +1857,7 @@ dir_changelog_per_repo()
         if [ -z "${CUR}" ]
         then
             # Back sentinel: commits after the newest tag, up to HEAD.
-            LABEL="${WSH_TARGET_VERSION:-Forthcoming} ($(date -u '+%Y-%m-%d %H:%M UTC'))"
+            LABEL="${TARGET_VERSION:-Forthcoming} ($(date -u '+%Y-%m-%d %H:%M UTC'))"
         else
             LABEL="${CUR} ($(date -u -d "@$(git log -n 1 --format=%at "${CUR}")" '+%Y-%m-%d %H:%M UTC'))"
         fi
@@ -1743,18 +1876,31 @@ dir_changelog_per_repo()
 execute_changelog()
 {
     WSH_NAME_PATTERNS=("$@")
-    execute_per_repo_command "changelog" "${WSH_OUTPUT:-CHANGELOG.rst}"
+    execute_per_repo_command "changelog" "${WSH_OUTPUT:-CHANGELOG.rst}" "${WSH_TARGET_VERSION}"
 }
 
-execute_release()
+dir_release_per_repo()
 {
-    WSH_TARGET_VERSION="$(wsh_normalize_version "$1")"
-    WSH_NAME_PATTERNS=("${@:2}")
+    local DIR="$1"
+    local BUMP_POLICY="$2"
+    local TARGET_VERSION="$4"
+    local -a VERSION_NUMBER_FILES
+    local VERSION_NUMBER_CURRENT
 
-    execute_changelog "${WSH_NAME_PATTERNS[@]}"
+    # With bump policies the new version is not known before the version files
+    # are read: peek at the current version to compute it upfront so that the
+    # changelog top section is titled with the actual new version.
+    if [ "${BUMP_POLICY}" != "set" ]
+    then
+        pushd "$(realpath "${DIR}")" > /dev/null
+        version_number_compute "${BUMP_POLICY}"
+        TARGET_VERSION=$(version_number_target "${BUMP_POLICY}" "${VERSION_NUMBER_CURRENT}")
+        popd > /dev/null
+    fi
 
-    WSH_COMMAND_POLICY="set,tag"
-    execute_version_number "${WSH_TARGET_VERSION}" "${WSH_NAME_PATTERNS[@]}"
+    version_tag_validate "${WSH_VERSION_PREFIX}${TARGET_VERSION}"
+    dir_changelog_per_repo "${DIR}" "${WSH_OUTPUT:-CHANGELOG.rst}" "${TARGET_VERSION}"
+    dir_version_number_per_repo "${DIR}" "${BUMP_POLICY}" "YES" "${TARGET_VERSION}"
 }
 
 discover_lists()
@@ -1809,6 +1955,7 @@ WSH_WRAP=YES
 WSH_WORKSPACE_TYPE=repos
 WSH_ENV_SUBST="cat"
 WSH_TARGET_VERSION=""
+WSH_VERSION_PREFIX=""
 WSH_SED=()
 WSH_VERSION_FILES=("CMakeLists.txt" "package.xml" "pyproject.toml" "vcpkg.json")
 WSH_OUTPUT=""
@@ -1846,6 +1993,7 @@ do
         -s|--sed)            WSH_SED+=("$2");                            shift; shift;;
         -o|--output)         WSH_OUTPUT="$2";                            shift; shift;;
         -V|--target-version) WSH_TARGET_VERSION="$2";                    shift; shift;;
+        -x|--version-prefix) WSH_VERSION_PREFIX="$2";                   shift; shift;;
         -f|--filter)         WSH_FILTER="$2";                            shift; shift;;
 
         -l|--list)
@@ -1859,8 +2007,12 @@ do
             discover_lists "${WSH_WORKSPACE_ROOT:-"./"}";
             shift;;
 
-        clone|init|version_number|changelog|release)
+        clone|init|changelog)
             "execute_$1" "${@:2}"
+            exit;;
+
+        version_number|release)
+            execute_version_update "${@}"
             exit;;
 
         status|scrape)
@@ -1974,7 +2126,7 @@ do
                     yq)
                         case "${WSH_COMMAND_POLICY}" in
                             snap)
-                                command -v "snap" > /dev/null || apt_install snap
+                                command -v "snap" > /dev/null || apt_install snapd
                                 snap_install yq
                                 ;;
                             download)

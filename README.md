@@ -102,6 +102,11 @@ contain `wshandler: {sparse: [<path>]}`, see `./tests/sparse` for examples.
 time with a single command, e.g., CMakeLists and package.xml. It also performs
 basic consistency checks and optionally commits and tags applied modifications.
 
+By default, only complete `X.Y.Z` tag names are used for version discovery.
+Use `--version-prefix <PREFIX>` (or `-x <PREFIX>`) to discover and create tags
+named `<PREFIX>X.Y.Z` instead; prerelease tags such as `v1.2.3-rc1` are never
+treated as stable versions.
+
 
 ### Changelog generation
 
@@ -122,13 +127,17 @@ See `wshandler` [CHANGELOG.rst](CHANGELOG.rst) for example.
 
 ### Package releases
 
-`wshandler release <VERSION> [<REPO> ...]` is a thin wrapper that combines
-`changelog` and `version_number` policy into a single release step that does
-the following:
+`release` command is a thin wrapper that combines `changelog` and
+`version_number` policy into a single release step that does the following:
 
 1. Generates (or regenerates) the changelog.
 2. Updates version-bearing files to `<VERSION>`.
-3. Commits the changes and creates a git tag named `<VERSION>`.
+3. Commits the changes and creates a git tag named `<PREFIX><VERSION>`, where
+   `<PREFIX>` is empty unless `--version-prefix` (or `-x`) is specified.
+
+It accepts the same `set` and `bump_*` policies as `version_number`. Bump
+policies derive `<VERSION>` from the current file or tag version and use the
+computed version as the changelog title. Tagging is always enabled.
 
 
 Installation
@@ -175,6 +184,7 @@ Common arguments:
                                                       #should be set after -r and -t.
   -T|--tag <TAG>                 {}                   # Filter repositories by tags
                                                       #can be specified multiple times
+  -x|--version-prefix <PREFIX>   {}                   # Prefix for version tags used by version_number and release
   -e|--env-subst                                      # Perform environment variable substitution
                                                       #in repository lists (disabled by default),
                                                       #gettext envsubst has to be installed
@@ -257,7 +267,9 @@ Repository commands:
     [-f|--filter <GLOB_PATTERN>] [-V|--target-version <VERSION> {Forthcoming}]
       [-o|--output <FILENAME> {CHANGELOG.rst}] changelog [<PACKAGE_NAME> ...]
       # generate changelog file, --filter restricts which git tags get sections
-    [-f|--filter <GLOB_PATTERN>] release <VERSION> [<REPO> ...]  # combined changelog + version_number set,tag
+    [-f|--filter <GLOB_PATTERN>] [-p|--policy <POLICY {set}>] release [<VERSION>] [<REPO> ...]
+      # combined changelog + version_number; always commits changes and creates a tag
+      # bump policies compute <VERSION> and use it as the changelog title
 
   Branching commands:
     branch show ['<GREP_PATTERN>']                    # show matching branches
